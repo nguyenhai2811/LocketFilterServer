@@ -1,4 +1,14 @@
-var builder = WebApplication.CreateBuilder(args);
+using Microsoft.Extensions.FileProviders;
+
+var webRoot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+Directory.CreateDirectory(Path.Combine(webRoot, "filtered"));
+Directory.CreateDirectory(Path.Combine(webRoot, "assets", "frames"));
+
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    WebRootPath = webRoot
+});
 
 builder.Services.AddControllers();
 builder.Services.AddHttpClient();
@@ -14,11 +24,12 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// Tạo thư mục wwwroot/filtered để lưu tạm ảnh sau khi ghép khung
-var outputDir = Path.Combine(app.Environment.ContentRootPath, "wwwroot", "filtered");
-Directory.CreateDirectory(outputDir);
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(webRoot),
+    RequestPath = ""
+});
 
-app.UseStaticFiles();
 app.UseCors("AllowAll");
 app.UseAuthorization();
 app.MapControllers();
