@@ -40,7 +40,7 @@ namespace LocketFilterServer.Controllers
 
                 if (string.IsNullOrWhiteSpace(imageUrl))
                 {
-                    return BadRequest(new { error = new { message = "Missing image_url" } });
+                    return BadRequest(new { error = new { status = 400, message = "Missing image_url" } });
                 }
 
                 // Chuẩn hóa URL Firebase (bỏ :443 để HttpClient tải ổn định)
@@ -77,26 +77,39 @@ namespace LocketFilterServer.Controllers
                 var resultUrl = $"https://{Request.Host}/filtered/{fileName}";
                 Console.WriteLine($"[Locket Success] Output URL: {resultUrl}");
 
-                // Trả về đúng chuẩn Firebase Callable Function (wrapper "result")
+                // Trả về chuẩn cấu trúc api.locketcamera.com (status = 200 kiểu số nguyên + cả snake_case & camelCase)
                 return Ok(new
                 {
                     result = new
                     {
-                        status = "success",
+                        status = 200,
                         success = true,
                         filter_id = filterId,
+                        filterId = filterId,
                         filtered_image_url = resultUrl,
+                        filteredImageUrl = resultUrl,
                         image_url = resultUrl,
+                        imageUrl = resultUrl,
                         output_image_url = resultUrl,
+                        outputImageUrl = resultUrl,
                         output_url = resultUrl,
-                        url = resultUrl
+                        outputUrl = resultUrl,
+                        url = resultUrl,
+                        data = new
+                        {
+                            filtered_image_url = resultUrl,
+                            filteredImageUrl = resultUrl,
+                            image_url = resultUrl,
+                            imageUrl = resultUrl,
+                            url = resultUrl
+                        }
                     }
                 });
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Error]: {ex}");
-                return StatusCode(500, new { error = new { message = ex.Message } });
+                return StatusCode(500, new { error = new { status = 500, message = ex.Message } });
             }
         }
 
@@ -105,7 +118,13 @@ namespace LocketFilterServer.Controllers
         {
             return Ok(new
             {
-                result = new { success = true, text = "Locket Gold VIP" }
+                result = new
+                {
+                    status = 200,
+                    success = true,
+                    text = "Locket Gold VIP",
+                    data = new { text = "Locket Gold VIP" }
+                }
             });
         }
 
