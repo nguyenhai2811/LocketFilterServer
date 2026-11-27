@@ -1,0 +1,6 @@
+@LocketFilterServer_HostAddress = http://localhost:5244
+
+GET {{LocketFilterServer_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
