@@ -30,109 +30,126 @@ namespace LocketFilterServer.Controllers
         {
             try
             {
-                Console.WriteLine($"[Locket Payload]: {payload}");
+                var root = payload.TryGetProperty("data", out var dataProp) ? dataProp : payload;
 
-                // Tự động dò tìm tất cả URL có trong JSON Locket gửi lên
-                var urls = new List<string>();
-                ExtractUrls(payload, urls);
+                string? imageUrl = GetStringProp(root, "image_url") ?? GetStringProp(root, "imageUrl");
+                string filterId = GetStringProp(root, "filter_id") ?? GetStringProp(root, "prompt") ?? "default";
+                string filterType = GetStringProp(root, "filter_type") ?? "normal";
 
-                // Tách link ảnh gốc (Firebase Storage) và link khung viền PNG (nếu có)
-                string? photoUrl = urls.FirstOrDefault(u =>
-                    u.Contains("firebasestorage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
-                    u.Contains("storage.googleapis.com", StringComparison.OrdinalIgnoreCase))
-                    ?? urls.FirstOrDefault(u => !u.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+                Console.WriteLine($"[Locket Request] filter_id={filterId}, type={filterType}, image_url={imageUrl}");
 
-                string? frameUrl = urls.FirstOrDefault(u =>
-                    u != photoUrl && (u.Contains(".png", StringComparison.OrdinalIgnoreCase) || u.Contains("frame", StringComparison.OrdinalIgnoreCase)));
-
-                if (string.IsNullOrEmpty(photoUrl))
+                if (string.IsNullOrWhiteSpace(imageUrl))
                 {
-                    return BadRequest(new { success = false, error = "Không tìm thấy link ảnh gốc trong payload" });
+                    return BadRequest(new { error = new { message = "Missing image_url" } });
                 }
 
-                string finalOutputUrl = photoUrl;
+                // Chuẩn hóa URL Firebase (bỏ :443 để HttpClient tải ổn định)
+                var cleanImageUrl = imageUrl.Replace(":443/", "/");
 
-                // Nếu Locket gửi kèm link khung PNG -> Tải cả 2 về và ghép chồng bằng ImageSharp
-                if (!string.IsNullOrEmpty(frameUrl))
+                var client = _httpClientFactory.CreateClient();
+                var photoBytes = await client.GetByteArrayAsync(cleanImageUrl);
+
+                using var image = Image.Load<Rgba32>(photoBytes);
+                image.Mutate(x => x.AutoOrient());
+
+                // 1. Áp dụng bộ lọc màu/hiệu ứng theo filter_id
+                ApplyFilterEffect(image, filterId);
+
+                // 2. Nếu có file khung PNG trùng tên filter_id trong wwwroot/assets/frames/ thì ghép đè lên
+                var safeFilterName = Path.GetFileName(filterId);
+                var framePath = Path.Combine(_env.WebRootPath, "assets", "frames", $"{safeFilterName}.png");
+                if (System.IO.File.Exists(framePath))
                 {
-                    var client = _httpClientFactory.CreateClient();
-                    var photoBytes = await client.GetByteArrayAsync(photoUrl);
-                    var frameBytes = await client.GetByteArrayAsync(frameUrl);
-
-                    using var baseImage = Image.Load<Rgba32>(photoBytes);
-                    using var frameImage = Image.Load<Rgba32>(frameBytes);
-
-                    // Co giãn khung PNG khớp đúng kích thước ảnh chụp
-                    frameImage.Mutate(x => x.Resize(baseImage.Width, baseImage.Height));
-                    baseImage.Mutate(x => x.DrawImage(frameImage, new Point(0, 0), 1f));
-
-                    var outputDir = Path.Combine(_env.ContentRootPath, "wwwroot", "filtered");
-                    Directory.CreateDirectory(outputDir);
-                    CleanupOldFiles(outputDir);
-
-                    var fileName = $"{Guid.NewGuid():N}.jpg";
-                    var filePath = Path.Combine(outputDir, fileName);
-                    await baseImage.SaveAsJpegAsync(filePath);
-
-                    finalOutputUrl = $"https://{Request.Host}/filtered/{fileName}";
+                    using var frameImage = await Image.LoadAsync<Rgba32>(framePath);
+                    frameImage.Mutate(x => x.Resize(image.Width, image.Height));
+                    image.Mutate(x => x.DrawImage(frameImage, new Point(0, 0), 1f));
                 }
 
-                // Trả về đầy đủ các key phổ biến để Locket nhận diện được ảnh kết quả
+                // 3. Lưu ảnh kết quả vào wwwroot/filtered/
+                var outputDir = Path.Combine(_env.WebRootPath, "filtered");
+                Directory.CreateDirectory(outputDir);
+                CleanupOldFiles(outputDir);
+
+                var fileName = $"{Guid.NewGuid():N}.jpg";
+                var outputPath = Path.Combine(outputDir, fileName);
+                await image.SaveAsJpegAsync(outputPath);
+
+                var resultUrl = $"https://{Request.Host}/filtered/{fileName}";
+                Console.WriteLine($"[Locket Success] Output URL: {resultUrl}");
+
+                // Trả về đúng chuẩn Firebase Callable Function (wrapper "result")
                 return Ok(new
                 {
-                    success = true,
-                    filtered_image_url = finalOutputUrl,
-                    image_url = finalOutputUrl,
-                    url = finalOutputUrl,
                     result = new
                     {
+                        status = "success",
                         success = true,
-                        filtered_image_url = finalOutputUrl,
-                        image_url = finalOutputUrl,
-                        url = finalOutputUrl
+                        filter_id = filterId,
+                        filtered_image_url = resultUrl,
+                        image_url = resultUrl,
+                        output_image_url = resultUrl,
+                        output_url = resultUrl,
+                        url = resultUrl
                     }
                 });
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Error]: {ex}");
-                return StatusCode(500, new { success = false, error = ex.Message });
+                return StatusCode(500, new { error = new { message = ex.Message } });
             }
         }
 
         [HttpPost("{action}")]
         public IActionResult HandleOtherActions([FromBody] JsonElement payload)
         {
-            Console.WriteLine($"[Other Action]: {payload}");
             return Ok(new
             {
-                success = true,
                 result = new { success = true, text = "Locket Gold VIP" }
             });
         }
 
-        private static void ExtractUrls(JsonElement element, List<string> urls)
+        private static void ApplyFilterEffect(Image<Rgba32> image, string filterId)
         {
-            switch (element.ValueKind)
+            var id = filterId.ToLowerInvariant();
+
+            if (id.Contains("aurora") || id.Contains("borealis"))
             {
-                case JsonValueKind.String:
-                    var str = element.GetString();
-                    if (!string.IsNullOrWhiteSpace(str) &&
-                        (str.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                         str.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        urls.Add(str);
-                    }
-                    break;
-                case JsonValueKind.Object:
-                    foreach (var prop in element.EnumerateObject())
-                        ExtractUrls(prop.Value, urls);
-                    break;
-                case JsonValueKind.Array:
-                    foreach (var item in element.EnumerateArray())
-                        ExtractUrls(item, urls);
-                    break;
+                // Hiệu ứng cực quang: tông xanh ngọc/tím lạnh + tăng tương phản và độ rực màu
+                image.Mutate(x => x.Hue(165f).Saturate(1.35f).Contrast(1.12f).Brightness(1.03f));
             }
+            else if (id.Contains("bw") || id.Contains("noir") || id.Contains("mono") || id.Contains("black"))
+            {
+                // Đen trắng tương phản cao
+                image.Mutate(x => x.BlackWhite().Contrast(1.18f));
+            }
+            else if (id.Contains("vintage") || id.Contains("retro") || id.Contains("film") || id.Contains("kodak"))
+            {
+                // Màu phim hoài cổ ấm áp
+                image.Mutate(x => x.Sepia(0.35f).Contrast(1.08f).Brightness(1.02f));
+            }
+            else if (id.Contains("warm") || id.Contains("sunset") || id.Contains("golden"))
+            {
+                // Tông vàng nắng ấm
+                image.Mutate(x => x.Hue(-15f).Saturate(1.25f).Brightness(1.05f));
+            }
+            else if (id.Contains("cool") || id.Contains("cyber") || id.Contains("neon"))
+            {
+                // Tông lạnh Cyberpunk
+                image.Mutate(x => x.Hue(200f).Saturate(1.30f).Contrast(1.15f));
+            }
+            else
+            {
+                // Bộ lọc mặc định: làm nét màu và cân bằng sáng nhẹ
+                image.Mutate(x => x.Contrast(1.08f).Saturate(1.12f).Brightness(1.02f));
+            }
+        }
+
+        private static string? GetStringProp(JsonElement element, string propName)
+        {
+            return element.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.String
+                ? prop.GetString()
+                : null;
         }
 
         private static void CleanupOldFiles(string folder)
